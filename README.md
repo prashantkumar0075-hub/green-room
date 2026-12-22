@@ -6,9 +6,9 @@ Built for the [Presage SmartSpectra SDK Challenge: Round Two](https://dev.to/cha
 
 Before a client demo, a conference talk or an interview, most of us breathe fast and shallow without noticing. Breathing apps hand you a fixed pace, and if it's too far from where you are, you give up after two breaths. Green Room reads where you actually are through your webcam, starts the breath guide at *your* pace, and slows it only while you keep up. Then it has you say your opening line out loud and watches how quickly your pulse comes back afterwards.
 
-![Green Room warm-up](docs/screenshots/03-tide.png)
+![Green Room warm-up](https://raw.githubusercontent.com/prashantkumar0075-hub/green-room/main/docs/screenshots/03-tide.png)
 
-**[Watch the 2-minute demo](docs/green-room-demo.mp4)**: a real, live warm-up on a laptop webcam with SmartSpectra.
+**[Watch the 2-minute demo](https://github.com/prashantkumar0075-hub/green-room/blob/main/docs/green-room-demo.mp4)**: a real, live warm-up on a laptop webcam with SmartSpectra.
 
 ## What happens in a warm-up
 
