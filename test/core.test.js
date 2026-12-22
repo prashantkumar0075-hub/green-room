@@ -153,7 +153,7 @@ test('pacer handles a long frame without skipping its step-downs', () => {
   assert.ok(b.rate < 12);
 });
 
-const { RateMeter, cameraConstraints, lowFrameRateMessage, CAMERA_TIERS } = require('../src/core/rate');
+const { RateMeter, cameraConstraints, lowFrameRateMessage, CAMERA_TIERS, exposureForFps } = require('../src/core/rate');
 
 test('rate meter reports frames per second over its window', () => {
   const m = new RateMeter(3);
@@ -182,4 +182,13 @@ test('low frame rate message gives the measured rate, a light tip and the next s
   assert.doesNotMatch(last, /dim light|Try again uses/);
   assert.match(lowFrameRateMessage({ cameraFps: null, sdkFps: null, tier: 0 }), /didn’t receive enough frames/);
   assert.match(lowFrameRateMessage({ cameraFps: 14.2, sdkFps: null, tier: 0 }), /^Your camera sent about 14 frames a second.*dim light.*640×480/);
+});
+
+test('exposure for 30 fps is short enough, clamped to the camera range, or skipped', () => {
+  assert.deepEqual(exposureForFps({ exposureMode: ['continuous', 'manual'], exposureTime: { min: 1, max: 10000 } }), { exposureMode: 'manual', exposureTime: 300 });
+  assert.deepEqual(exposureForFps({ exposureMode: ['manual'], exposureTime: { min: 1, max: 156 } }), { exposureMode: 'manual', exposureTime: 156 });
+  assert.equal(exposureForFps({ exposureMode: ['manual'], exposureTime: { min: 400, max: 10000 } }), null); // can't go short enough
+  assert.equal(exposureForFps({ exposureMode: ['continuous'], exposureTime: { min: 1, max: 10000 } }), null);
+  assert.equal(exposureForFps({}), null);
+  assert.equal(exposureForFps(null), null);
 });

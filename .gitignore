@@ -5,3 +5,5 @@ qa-live/
 .env
 *.log
 out/
+qa-live-*/
+qa-re/

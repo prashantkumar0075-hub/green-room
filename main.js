@@ -19,10 +19,13 @@ loadDotEnv();
 
 const QA_DIR = process.env.GREENROOM_QA ? path.resolve(process.env.GREENROOM_QA) : null;
 const QA_LIVE = !!QA_DIR && process.env.GREENROOM_QA_MODE === 'live';
+const QA_RELAUNCH = !!QA_DIR && process.env.GREENROOM_QA_MODE === 'relaunch';
 if (QA_LIVE) {
   // Live-path check without a webcam: Chromium's built-in fake camera.
   app.commandLine.appendSwitch('use-fake-device-for-media-stream');
   app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
+  // Optional: a video file as the fake camera, to test a slow 15-20 fps webcam.
+  if (process.env.GREENROOM_FAKE_CAM) app.commandLine.appendSwitch('use-file-for-fake-video-capture', process.env.GREENROOM_FAKE_CAM);
 }
 
 // The API key can also be pasted into the app. If the person ticks "Remember",
@@ -91,7 +94,7 @@ function createWindow() {
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
-  win.loadFile(path.join(__dirname, 'src', 'renderer', 'index.html'), QA_DIR ? { query: { qa: QA_LIVE ? 'live' : '1' } } : undefined);
+  win.loadFile(path.join(__dirname, 'src', 'renderer', 'index.html'), QA_DIR ? { query: { qa: QA_LIVE ? 'live' : QA_RELAUNCH ? 'relaunch' : '1' } } : undefined);
   if (QA_DIR) runQa(win);
 }
 
@@ -126,7 +129,8 @@ function runQa(win) {
     const img = await win.webContents.capturePage();
     fs.writeFileSync(path.join(QA_DIR, '00-welcome.png'), img.toPNG());
     // A real user gesture, as a person's click would be.
-    if (!QA_LIVE) win.webContents.executeJavaScript("document.getElementById('startSim').click()", true);
+    if (QA_LIVE) win.webContents.executeJavaScript("document.getElementById('startLive').click()", true);
+    else if (!QA_RELAUNCH) win.webContents.executeJavaScript("document.getElementById('startSim').click()", true);
   }, 600));
   let n = 0;
   win.on('page-title-updated', (_e, title) => {
@@ -143,28 +147,48 @@ function runQa(win) {
       }
     }, tag === 'ready-card' ? 900 : 1200);
   });
+  if (QA_RELAUNCH) {
+    // Second launch: the key, consent and choices from the last run should be ready.
+    win.webContents.once('did-finish-load', () => setTimeout(async () => {
+      const r = await win.webContents.executeJavaScript(`JSON.stringify({ keyBoxHidden: document.getElementById('keyBox').classList.contains('hidden'), consent: document.getElementById('consentCheck').checked, record: document.getElementById('recordDemo').checked, startEnabled: !document.getElementById('startLive').disabled })`);
+      fs.writeFileSync(path.join(QA_DIR, 'relaunch.json'), r);
+      app.quit();
+    }, 1200));
+    return;
+  }
   if (QA_LIVE) {
-    // Live-path check: camera settings and measured rates after 5 s, then the
-    // low-frame-rate path, then the final screen.
+    // Live-path run with the fake camera: camera check, readings paused by a
+    // low-frame-rate stop, and the warm-up still running to its ready card.
     const js = (code) => win.webContents.executeJavaScript(code);
     const out = {};
-    setTimeout(async () => { out.rates = await js('JSON.stringify(window.__qa.rates())'); }, 5000);
-    setTimeout(async () => {
-      await js('window.__qa.failLowFps()');
-      setTimeout(async () => {
-        out.lowFps = await js(`JSON.stringify({ banner: document.getElementById('errorBanner').textContent, retry: !!document.querySelector('#errorBanner button'), cameraOff: !document.getElementById('preview').srcObject, welcome: !document.getElementById('welcome').classList.contains('hidden') })`);
-        const img = await win.webContents.capturePage();
-        fs.writeFileSync(path.join(QA_DIR, 'live-lowfps.png'), img.toPNG());
-        // Press "Try again", as a person would: it should reopen at the lighter setting.
-        await win.webContents.executeJavaScript("document.querySelector('#errorBanner button').click()", true);
+    const finish = (why) => {
+      out.end = why;
+      fs.writeFileSync(path.join(QA_DIR, 'live-result.json'), JSON.stringify(out, null, 2));
+      fs.writeFileSync(path.join(QA_DIR, 'console.log'), log.join('\n') + '\n');
+      app.quit();
+    };
+    win.on('page-title-updated', async (_e, title) => {
+      if (/Check-in/.test(title) && !out.checkin) {
+        out.checkin = await js(`JSON.stringify({ rates: window.__qa.rates(), quality: document.getElementById('quality').textContent })`);
         setTimeout(async () => {
-          out.afterRetry = await js('JSON.stringify(window.__qa.rates())');
-          fs.writeFileSync(path.join(QA_DIR, 'live-result.json'), JSON.stringify(out, null, 2));
-          fs.writeFileSync(path.join(QA_DIR, 'console.log'), log.join('\n') + '\n');
-          app.quit();
-        }, 4000);
-      }, 1500);
-    }, 6000);
+          await js('window.__qa.pauseReadings()');
+          out.paused = await js(`JSON.stringify({ quality: document.getElementById('quality').textContent, resumeButton: !!document.querySelector('#quality button'), phase: window.__qa.phase() })`);
+          const img = await win.webContents.capturePage();
+          fs.writeFileSync(path.join(QA_DIR, 'live-paused.png'), img.toPNG());
+        }, 1500);
+      }
+      if (/Ready card/.test(title)) {
+        out.card = await js(`JSON.stringify({ headline: document.getElementById('cardHeadline').textContent, note: document.getElementById('cardNote').textContent, error: document.getElementById('errorBanner').textContent, cameraOff: !document.getElementById('preview').srcObject })`);
+        const img = await win.webContents.capturePage();
+        fs.writeFileSync(path.join(QA_DIR, 'live-card.png'), img.toPNG());
+        finish('ready card');
+      }
+      if (title === 'Green Room' && out.checkin) {
+        out.backToStart = await js(`document.getElementById('errorBanner').textContent`);
+        finish('returned to start');
+      }
+    });
+    setTimeout(() => finish('timeout'), 100000);
     return;
   }
   setTimeout(() => {

@@ -9,7 +9,7 @@ import { WarmupSession, DEFAULT_DURATIONS } from '../core/session';
 import { guideShape } from '../core/pacer';
 import { SignalSimulator } from '../core/simulator';
 import { readyCard } from '../core/readyCard';
-import { RateMeter, CAMERA_TIERS, cameraConstraints, lowFrameRateMessage } from '../core/rate';
+import { RateMeter, CAMERA_TIERS, TARGET_FPS, cameraConstraints, lowFrameRateMessage, exposureForFps } from '../core/rate';
 import { CueSounds } from './audio';
 import { drawStage } from './stage';
 
@@ -90,6 +90,29 @@ const clock = () => ((performance.now() - state.t0) / 1000) * state.speed;
 
 // ---------- Setup ----------
 
+// Choices from the last warm-up on this computer (no readings, no key):
+// consent once given, sound cues, recording, name, talk and opening line.
+const PREFS_KEY = 'greenroom.prefs.v1';
+function restorePrefs() {
+  let p = null;
+  try { p = JSON.parse(localStorage.getItem(PREFS_KEY) || 'null'); } catch { p = null; }
+  if (!p || QA) return;
+  if (p.consented) $('consentCheck').checked = true;
+  if (typeof p.audio === 'boolean') $('audioCues').checked = p.audio;
+  if (typeof p.record === 'boolean') $('recordDemo').checked = p.record;
+  if (p.name) $('nameInput').value = p.name;
+  if (p.talk) $('talkInput').value = p.talk;
+  if (p.line) $('lineInput').value = p.line;
+}
+function savePrefs() {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify({
+      consented: $('consentCheck').checked, audio: $('audioCues').checked, record: $('recordDemo').checked,
+      name: $('nameInput').value.trim(), talk: $('talkInput').value.trim(), line: $('lineInput').value.trim(),
+    }));
+  } catch { /* storage unavailable; nothing to keep */ }
+}
+
 async function init() {
   try { state.config = await window.greenRoom.getConfig(); } catch { /* plain browser preview */ }
   const consent = $('consentCheck');
@@ -101,6 +124,7 @@ async function init() {
     $('keyNote').classList.toggle('hidden', hasKey());
   };
   $('keyNote').textContent = 'Live mode needs your SmartSpectra API key. You can try the simulated rehearsal without one.';
+  restorePrefs();
   consent.addEventListener('change', syncStart);
   $('keyInput').addEventListener('input', syncStart);
   syncStart();
@@ -135,11 +159,14 @@ async function init() {
     window.__qa = {
       rates: () => ({ camera: state.cameraRate.rate(performance.now() / 1000), sdk: state.sdkRate.rate(performance.now() / 1000), tier: state.cameraTier, track: state.stream ? state.stream.getVideoTracks()[0].getSettings() : null }),
       failLowFps: () => fail(SmartSpectraErrorCode.kSustainedLowFrameRate, '', true),
+      pauseReadings: () => pauseReadings(),
+      phase: () => (state.session ? state.session.phase : document.title),
     };
     $('consentCheck').checked = true;
     $('keyInput').value = 'qa-invalid-key';
+    $('recordDemo').checked = true;
     $('consentCheck').dispatchEvent(new Event('change'));
-    setTimeout(() => $('startLive').click(), 800);
+    $('consentCheck').dispatchEvent(new Event('change'));
   }
   if (QA) {
     // The QA runner clicks "Try a simulated rehearsal" itself (a real user
@@ -160,7 +187,9 @@ async function begin(mode, { tier = 0 } = {}) {
   hideError();
   state.cameraTier = tier;
   state.mode = mode;
-  state.speed = mode === 'sim' && QA ? 8 : 1;
+  state.speed = (mode === 'sim' && QA) || QA_LIVE ? 8 : 1;
+  state.readingsPaused = false;
+  if (mode === 'live') savePrefs();
   if (mode === 'live' && !state.config.apiKey) {
     state.config.apiKey = $('keyInput').value.trim();
     if ($('rememberKey').checked) { try { await window.greenRoom.saveKey(state.config.apiKey); } catch { /* not saved; still works */ } }
@@ -239,30 +268,93 @@ async function startSdk() {
   throw e;
 }
 
-// Green Room opens the camera itself, so it can ask for 30 fps at a known
-// size, count the frames the camera really delivers, and use a lighter
-// setting if a laptop can't keep up.
+// Green Room opens the camera itself and checks its real frame rate before
+// SmartSpectra starts. In dim light webcams lengthen their exposure and drop
+// to 15-20 fps, below what SmartSpectra needs, so Green Room tries a shorter
+// exposure and then a lighter resolution, and keeps whichever setting gives
+// the most frames. It never blocks the warm-up itself; SmartSpectra decides.
 async function openCamera() {
   if (state.stream) return;
+  setQuality('Checking your camera…', '');
+  let best = null;
+  for (let tier = state.cameraTier; tier < CAMERA_TIERS.length; tier++) {
+    let cam;
+    try { cam = await tryCamera(tier); } catch (err) { if (best) break; throw err; }
+    if (!best || cam.fps > best.fps + 1) { if (best) stopStream(best.stream); best = { ...cam, tier }; } else stopStream(cam.stream);
+    if (best.fps >= TARGET_FPS) break;
+  }
+  state.cameraTier = best.tier;
+  state.stream = best.stream;
+  state.cameraFps = best.fps;
+  state.cameraRate.reset();
+  state.sdkRate.reset();
+  const v = $('preview');
+  v.srcObject = best.stream;
+  const count = () => {
+    if (v.srcObject !== best.stream) return;
+    state.cameraRate.add(performance.now() / 1000);
+    v.requestVideoFrameCallback(count);
+  };
+  if (typeof v.requestVideoFrameCallback === 'function') v.requestVideoFrameCallback(count);
+  if (best.fps < TARGET_FPS) {
+    setQuality(`Your camera is sending about ${Math.round(best.fps)} frames a second and SmartSpectra works best near 30. More light on your face lets the camera speed up.`, 'warn');
+  } else {
+    setQuality(`Camera ready at ${Math.round(best.fps)} frames a second`, 'ok');
+  }
+}
+
+async function tryCamera(tier) {
   let stream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia(cameraConstraints(state.cameraTier));
+    stream = await navigator.mediaDevices.getUserMedia(cameraConstraints(tier));
   } catch (err) {
     const e = new Error(err && err.message);
     e.code = SmartSpectraErrorCode.kInputUnavailable;
     throw e;
   }
-  state.stream = stream;
-  state.cameraRate.reset();
-  state.sdkRate.reset();
-  const v = $('preview');
-  v.srcObject = stream;
-  const count = () => {
-    if (v.srcObject !== stream) return;
-    state.cameraRate.add(performance.now() / 1000);
-    v.requestVideoFrameCallback(count);
-  };
-  if (typeof v.requestVideoFrameCallback === 'function') v.requestVideoFrameCallback(count);
+  const track = stream.getVideoTracks()[0];
+  let fps = await measureFps(stream, 1500);
+  if (fps < TARGET_FPS && track && typeof track.getCapabilities === 'function') {
+    const shorter = exposureForFps(track.getCapabilities(), 30);
+    if (shorter) {
+      const previousMode = track.getSettings().exposureMode || 'continuous';
+      try {
+        await track.applyConstraints({ advanced: [shorter] });
+        const after = await measureFps(stream, 1500);
+        if (after > fps + 1) fps = after;
+        else await track.applyConstraints({ advanced: [{ exposureMode: previousMode }] });
+      } catch { /* camera refused; keep its own exposure */ }
+    }
+  }
+  return { stream, fps };
+}
+
+// Counts the frames the camera actually delivers, on a hidden video element.
+function measureFps(stream, ms) {
+  return new Promise((resolve) => {
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.srcObject = stream;
+    const settingsFps = () => (stream.getVideoTracks()[0]?.getSettings().frameRate) || 0;
+    if (typeof v.requestVideoFrameCallback !== 'function') { resolve(settingsFps()); return; }
+    let n = 0, start = null, done = false;
+    const tick = (now) => {
+      if (done) return;
+      if (start === null) start = now; else n++;
+      v.requestVideoFrameCallback(tick);
+    };
+    v.requestVideoFrameCallback(tick);
+    v.play().catch(() => {});
+    setTimeout(() => {
+      done = true;
+      const elapsed = start === null ? 0 : (performance.now() - start) / 1000;
+      v.srcObject = null;
+      resolve(elapsed > 0.3 ? n / elapsed : settingsFps());
+    }, ms + 300);
+  });
+}
+
+function stopStream(stream) {
+  for (const tr of stream.getTracks()) { try { tr.stop(); } catch { /* already stopped */ } }
 }
 
 function wireSdk(sdk) {
@@ -292,8 +384,44 @@ function wireSdk(sdk) {
       downgrade();
       return;
     }
+    // Low frame rate mid-warm-up: keep the warm-up going with the readings
+    // gathered so far, and let the person resume readings with one press.
+    if (code === SmartSpectraErrorCode.kSustainedLowFrameRate && state.session) {
+      pauseReadings();
+      return;
+    }
     fail(code, message, retryable);
   });
+}
+
+async function pauseReadings() {
+  const old = state.sdk;
+  state.sdk = null;
+  state.readingsPaused = true;
+  try { old.destroy(); } catch { /* already gone */ }
+  const now = performance.now() / 1000;
+  const fps = state.cameraRate.rate(now) ?? state.cameraFps ?? null;
+  const q = $('quality');
+  q.className = 'quality warn';
+  q.textContent = `Readings paused: the camera is sending ${fps != null ? `about ${Math.round(fps)}` : 'too few'} frames a second. More light on your face helps. The warm-up carries on. `;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'btn ghost';
+  b.textContent = 'Resume readings';
+  b.addEventListener('click', resumeReadings);
+  q.append(b);
+}
+
+async function resumeReadings() {
+  if (!state.session || !state.readingsPaused) return;
+  state.readingsPaused = false;
+  setQuality('Resuming readings…', '');
+  try {
+    await startSdk();
+  } catch (err) {
+    if (err && err.code === SmartSpectraErrorCode.kSustainedLowFrameRate) pauseReadings();
+    else fail(err && err.code, err && err.message);
+  }
 }
 
 async function downgrade() {

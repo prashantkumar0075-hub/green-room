@@ -49,4 +49,24 @@ function lowFrameRateMessage({ cameraFps, sdkFps, tier }) {
   return parts.join(' ');
 }
 
-module.exports = { RateMeter, CAMERA_TIERS, cameraConstraints, lowFrameRateMessage };
+// SmartSpectra's own device check asks for 27 fps; below that its session
+// can stop for low frame rate.
+const TARGET_FPS = 27;
+
+/**
+ * Webcams lengthen their exposure in dim light, which caps the frame rate
+ * (a 50 ms exposure allows at most 20 fps). Returns the constraint that sets
+ * an exposure short enough for `fps`, or null if the camera can't.
+ * exposureTime is in 100-microsecond units (Media Capture spec).
+ */
+function exposureForFps(caps, fps = 30) {
+  if (!caps || !Array.isArray(caps.exposureMode) || !caps.exposureMode.includes('manual')) return null;
+  const range = caps.exposureTime;
+  if (!range || !Number.isFinite(range.min) || !Number.isFinite(range.max)) return null;
+  const target = Math.floor((10000 / fps) * 0.9); // 90% of the frame interval
+  const value = Math.min(range.max, Math.max(range.min, target));
+  if (value > target) return null;
+  return { exposureMode: 'manual', exposureTime: value };
+}
+
+module.exports = { RateMeter, CAMERA_TIERS, TARGET_FPS, cameraConstraints, lowFrameRateMessage, exposureForFps };
