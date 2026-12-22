@@ -69,7 +69,7 @@ No API key or camera? Press **Try a simulated rehearsal** on the start screen. I
 ### Tests
 
 ```bash
-npm test     # 13 unit tests: pacer, sync score, metric decoding, session flow, ready card wording
+npm test     # 17 unit tests: pacer, sync score, metric decoding, session flow, ready card wording
 npm run qa   # launches the app, runs a simulated warm-up at 8x, saves a screenshot per step to qa-output/ and fails on any console error
 ```
 
