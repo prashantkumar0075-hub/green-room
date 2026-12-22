@@ -8,6 +8,8 @@ Before a client demo, a conference talk or an interview, most of us breathe fast
 
 ![Green Room warm-up](docs/screenshots/03-tide.png)
 
+**[Watch the 2-minute demo](docs/green-room-demo.mp4)**: a real, live warm-up on a laptop webcam with SmartSpectra.
+
 ## What happens in a warm-up
 
 | Step | Length | What the SDK reads | What Green Room does with it |
