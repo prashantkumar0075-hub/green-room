@@ -1,0 +1,26 @@
+{
+  "name": "green-room",
+  "version": "1.0.0",
+  "description": "A three-minute pre-talk warm-up that adapts to your live breathing and pulse, built on the Presage SmartSpectra SDK.",
+  "main": "main.js",
+  "scripts": {
+    "build": "esbuild src/renderer/app.js --bundle --format=iife --platform=browser --target=chrome120 --outfile=dist/renderer.js --log-level=warning && esbuild src/preload.js --bundle --platform=node --format=cjs --external:electron --outfile=dist/preload.js --log-level=warning",
+    "start": "npm run build && electron .",
+    "test": "node --test test/*.test.js",
+    "qa": "npm run build && node scripts/qa.js",
+    "package:win": "npm run build && npx --yes @electron/packager . \"Green Room\" --platform=win32 --arch=x64 --out=out --overwrite --no-asar --prune=true --ignore=\"^/(qa-output|qa-live|docs|test|scripts|out|\\.env.*|\\.git)($|/)\" --ignore=\"node_modules/@smartspectra/node-sdk-(linux|darwin)\""
+  },
+  "author": "Prashant Kumar",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "esbuild": "^0.28.2"
+  },
+  "dependencies": {
+    "@smartspectra/node-sdk": "3.5.0"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  }
+}

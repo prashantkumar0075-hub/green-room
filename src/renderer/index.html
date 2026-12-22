@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; worker-src 'self' blob:; connect-src 'self'">
+  <title>Green Room</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to main content</a>
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true"></span>Green Room</div>
+    <div class="status">
+      <span id="modeBadge" class="badge hidden"></span>
+      <span id="cameraPill" class="pill hidden" role="status"><span class="dot" aria-hidden="true"></span>Camera on</span>
+      <button id="stopBtn" class="btn ghost hidden" type="button">Stop and turn camera off <kbd>Esc</kbd></button>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- 1. Welcome and consent -->
+    <section id="welcome" class="screen" aria-labelledby="welcomeTitle">
+      <div class="welcome-grid">
+        <div class="intro">
+          <p class="eyebrow">Three minutes before you're on</p>
+          <h1 id="welcomeTitle">Walk on steady.</h1>
+          <p class="lede">Green Room is a short warm-up for the minutes before a talk, a demo or an interview. Your webcam reads your breathing and pulse with the SmartSpectra SDK, and the warm-up adapts to you as you go.</p>
+          <ol class="steps">
+            <li><strong>Check-in, 20 s.</strong> Sit naturally. Green Room notes where your breathing and pulse are right now, as your own reference point.</li>
+            <li><strong>Tide, 90 s.</strong> A breath guide starts at your current pace and slows only as fast as you follow it. The stage lights brighten as your breathing falls in step.</li>
+            <li><strong>Opening line, up to 60 s.</strong> Say your first lines out loud. Green Room hears when you start and stop talking.</li>
+            <li><strong>Cooldown, 20 s, then your ready card.</strong> See how your readings compare with your own check-in.</li>
+          </ol>
+        </div>
+
+        <form id="setupForm" class="panel" novalidate>
+          <h2>Set up</h2>
+          <label for="nameInput">Your first name <span class="opt">(optional)</span></label>
+          <input id="nameInput" autocomplete="off" maxlength="40" placeholder="Ananya">
+          <label for="talkInput">What are you about to do? <span class="opt">(optional)</span></label>
+          <input id="talkInput" autocomplete="off" maxlength="80" placeholder="Q1 onboarding roadmap review">
+          <label for="lineInput">Your opening line</label>
+          <textarea id="lineInput" rows="3" maxlength="400">Good morning, everyone. In the next ten minutes I'll show you why new-user drop-off fell by a third this quarter, and the two changes I'd like your support for next.</textarea>
+
+          <div id="keyBox">
+            <label for="keyInput">SmartSpectra API key <span class="opt">(from <span class="mono">physiology.presagetech.com</span>)</span></label>
+            <input id="keyInput" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key here">
+            <label class="check"><input type="checkbox" id="rememberKey" checked> Remember it on this computer</label>
+          </div>
+
+          <fieldset class="toggles">
+            <legend>Comfort</legend>
+            <label class="check"><input type="checkbox" id="audioCues" checked> Soft sound cues for in and out, so you can close your eyes <kbd>M</kbd></label>
+            <label class="check"><input type="checkbox" id="reducedMotion"> Reduce motion</label>
+          </fieldset>
+          <fieldset class="toggles">
+            <legend>Demo video</legend>
+            <label class="check"><input type="checkbox" id="recordDemo"> Record this warm-up as a video of the Green Room window, saved to your Videos folder</label>
+          </fieldset>
+
+          <div class="consent" id="consentBox">
+            <h3>Before your camera turns on</h3>
+            <ul>
+              <li>Your camera stays off until you press <em>Start live warm-up</em>, and turns off when the warm-up ends, when you press <em>Stop</em> or when you close the window.</li>
+              <li>Frames go to the SmartSpectra SDK running in this app. Green Room doesn't save your readings anywhere, and records video only if you tick <em>Record this warm-up</em>, as a file on your own computer. Everything else is cleared when the window closes.</li>
+              <li>The SDK contacts Presage to check the API key and usage and to load its models. Green Room turns the SDK's optional diagnostics telemetry off.</li>
+              <li>Readings are for general wellness only. Green Room isn't a medical device and doesn't diagnose or measure stress.</li>
+            </ul>
+            <label class="check strong"><input type="checkbox" id="consentCheck"> I agree to turn on my camera for this warm-up.</label>
+          </div>
+
+          <div class="actions">
+            <button id="startLive" class="btn primary" type="submit" disabled>Start live warm-up</button>
+            <button id="startSim" class="btn" type="button">Try a simulated rehearsal</button>
+          </div>
+          <p id="keyNote" class="note hidden" role="note"></p>
+        </form>
+      </div>
+    </section>
+
+    <!-- 2. Warm-up -->
+    <section id="warmup" class="screen hidden" aria-labelledby="phaseTitle">
+      <div class="stage-wrap">
+        <div class="stage">
+          <canvas id="stageCanvas" aria-hidden="true"></canvas>
+          <div class="stage-overlay">
+            <h2 id="phaseTitle" class="phase-title">Check-in</h2>
+            <p id="phaseHint" class="phase-hint">Sit comfortably and breathe as you normally would.</p>
+            <div id="cue" class="cue" aria-hidden="true"></div>
+            <div id="prompter" class="prompter hidden">
+              <p id="prompterText" class="prompter-text"></p>
+              <p id="prompterHint" class="prompter-hint">Say it out loud, at your own pace.</p>
+              <button id="doneSpeaking" class="btn primary" type="button">I've finished speaking</button>
+            </div>
+          </div>
+          <div class="legend" aria-hidden="true">
+            <span><i class="sw guide"></i>Guide</span>
+            <span><i class="sw live"></i>Your breathing (live)</span>
+          </div>
+        </div>
+
+        <aside class="side" aria-label="Live readings">
+          <div class="preview">
+            <video id="preview" autoplay muted playsinline aria-label="Your camera preview"></video>
+            <div id="simPreview" class="sim-preview hidden">Simulated signals<br><small>No camera in use</small></div>
+            <p id="quality" class="quality" role="status" aria-live="polite">Starting…</p>
+          </div>
+          <div class="tiles">
+            <div class="tile"><span class="t-label">Breathing</span><span class="t-value" id="vBreath">–</span><span class="t-unit">breaths/min</span><span class="t-sub" id="sBreath"></span></div>
+            <div class="tile"><span class="t-label">Pulse</span><span class="t-value" id="vPulse">–</span><span class="t-unit">bpm</span><span class="t-sub" id="sPulse"></span></div>
+            <div class="tile"><span class="t-label">HRV (RMSSD)</span><span class="t-value" id="vHrv">–</span><span class="t-unit">ms</span><span class="t-sub" id="sHrv"></span></div>
+            <div class="tile accent"><span class="t-label">In sync</span><span class="t-value" id="vSync">–</span><span class="t-unit">%</span><span class="t-sub" id="sSync">with the guide</span></div>
+          </div>
+        </aside>
+      </div>
+
+      <nav class="progress" aria-label="Warm-up steps">
+        <ol id="progressList">
+          <li data-phase="checkin">Check-in</li>
+          <li data-phase="tide">Tide</li>
+          <li data-phase="rehearse">Opening line</li>
+          <li data-phase="cooldown">Cooldown</li>
+          <li data-phase="card">Ready card</li>
+        </ol>
+        <span id="timer" class="timer" aria-hidden="true"></span>
+      </nav>
+    </section>
+
+    <!-- 3. Ready card -->
+    <section id="cardScreen" class="screen hidden" aria-labelledby="cardHeadline">
+      <article class="ready-card" id="readyCard">
+        <p class="eyebrow" id="cardMode"></p>
+        <h2 id="cardHeadline"></h2>
+        <p id="cardSub" class="card-sub"></p>
+        <ul id="cardLines" class="card-lines"></ul>
+        <p id="cardFoot" class="card-foot"></p>
+      </article>
+      <div class="actions center">
+        <button id="saveCard" class="btn" type="button">Save card as image</button>
+        <button id="again" class="btn primary" type="button">Warm up again</button>
+      </div>
+      <p id="cardNote" class="note center">Your camera is off. Nothing from this warm-up has been saved unless you saved the card.</p>
+    </section>
+
+    <div id="errorBanner" class="error hidden" role="alert"></div>
+    <div id="announcer" class="sr-only" aria-live="polite"></div>
+  </main>
+  <script src="../../dist/renderer.js"></script>
+</body>
+</html>
