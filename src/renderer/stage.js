@@ -8,25 +8,10 @@ export function drawStage(canvas, { session, now, guideShape, reducedMotion, tal
   const g = canvas.getContext('2d');
   const W = canvas.width, H = canvas.height;
   if (!W || !H) return;
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = 1; // the canvas is sized at 1x (see resizeCanvas in app.js)
 
-  // Curtain
-  const bg = g.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, '#1d1029');
-  bg.addColorStop(0.7, '#0b0810');
-  bg.addColorStop(1, '#07060b');
-  g.fillStyle = bg;
-  g.fillRect(0, 0, W, H);
-  g.globalAlpha = 0.18;
-  for (let x = 0; x < W; x += 46 * dpr) {
-    const fold = g.createLinearGradient(x, 0, x + 46 * dpr, 0);
-    fold.addColorStop(0, '#000');
-    fold.addColorStop(0.5, '#3a1d4a');
-    fold.addColorStop(1, '#000');
-    g.fillStyle = fold;
-    g.fillRect(x, 0, 46 * dpr, H * 0.75);
-  }
-  g.globalAlpha = 1;
+  // Curtain: drawn once per size and reused, to keep each frame cheap.
+  g.drawImage(curtain(W, H), 0, 0);
 
   // Spotlights: dim at check-in, brighten with sync during the tide.
   const sync = session.phase === 'tide' ? (session.latestSync ?? 0) / 100
@@ -127,6 +112,31 @@ export function drawStage(canvas, { session, now, guideShape, reducedMotion, tal
 
 // Breaks the line wherever samples are more than half a second apart (for
 // example the guide pausing during the opening line).
+let curtainCache = null;
+function curtain(W, H) {
+  if (curtainCache && curtainCache.width === W && curtainCache.height === H) return curtainCache;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  const bg = g.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#1d1029');
+  bg.addColorStop(0.7, '#0b0810');
+  bg.addColorStop(1, '#07060b');
+  g.fillStyle = bg;
+  g.fillRect(0, 0, W, H);
+  g.globalAlpha = 0.18;
+  for (let x = 0; x < W; x += 46) {
+    const fold = g.createLinearGradient(x, 0, x + 46, 0);
+    fold.addColorStop(0, '#000');
+    fold.addColorStop(0.5, '#3a1d4a');
+    fold.addColorStop(1, '#000');
+    g.fillStyle = fold;
+    g.fillRect(x, 0, 46, H * 0.75);
+  }
+  curtainCache = c;
+  return c;
+}
+
 function pathOf(g, pts, xOf, yOf) {
   g.beginPath();
   let prevT = null;

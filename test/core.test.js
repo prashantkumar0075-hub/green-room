@@ -152,3 +152,34 @@ test('pacer handles a long frame without skipping its step-downs', () => {
   assert.ok(Math.abs(a.rate - b.rate) < 1.5, `${a.rate} vs ${b.rate}`);
   assert.ok(b.rate < 12);
 });
+
+const { RateMeter, cameraConstraints, lowFrameRateMessage, CAMERA_TIERS } = require('../src/core/rate');
+
+test('rate meter reports frames per second over its window', () => {
+  const m = new RateMeter(3);
+  assert.equal(m.rate(0), null);
+  for (let i = 0; i < 30 * 5; i++) m.add(i / 30);
+  assert.ok(Math.abs(m.rate(5) - 30) <= 0.5, String(m.rate(5)));
+  const slow = new RateMeter(3);
+  for (let i = 0; i < 12 * 5; i++) slow.add(i / 12);
+  assert.ok(Math.abs(slow.rate(5) - 12) <= 0.5, String(slow.rate(5)));
+});
+
+test('camera constraints ask for 30 fps and step down in resolution', () => {
+  assert.deepEqual(cameraConstraints(0).video.frameRate, { ideal: 30, max: 30 });
+  assert.equal(cameraConstraints(0).video.width.ideal, 1280);
+  assert.equal(cameraConstraints(1).video.width.ideal, 640);
+  assert.equal(cameraConstraints(9).video.width.ideal, CAMERA_TIERS[CAMERA_TIERS.length - 1].width);
+  assert.equal(cameraConstraints(0).audio, false);
+});
+
+test('low frame rate message gives the measured rate, a light tip and the next setting', () => {
+  const m = lowFrameRateMessage({ cameraFps: 14.6, sdkFps: 9.2, tier: 0 });
+  assert.match(m, /about 9 frames a second \(your camera sent 15\)/);
+  assert.match(m, /dim light/);
+  assert.match(m, /640×480/);
+  const last = lowFrameRateMessage({ cameraFps: 29.8, sdkFps: 27, tier: 1 });
+  assert.doesNotMatch(last, /dim light|Try again uses/);
+  assert.match(lowFrameRateMessage({ cameraFps: null, sdkFps: null, tier: 0 }), /didn’t receive enough frames/);
+  assert.match(lowFrameRateMessage({ cameraFps: 14.2, sdkFps: null, tier: 0 }), /^Your camera sent about 14 frames a second.*dim light.*640×480/);
+});

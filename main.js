@@ -71,7 +71,8 @@ function createWindow() {
     backgroundColor: '#0d0b14',
     title: 'Green Room',
     webPreferences: {
-      backgroundThrottling: !QA_DIR,
+      // Keep feeding camera frames to the SDK even when the window isn't in front.
+      backgroundThrottling: false,
       preload: path.join(__dirname, 'dist', 'preload.js'),
       contextIsolation: true,
       sandbox: true,
@@ -143,16 +144,27 @@ function runQa(win) {
     }, tag === 'ready-card' ? 900 : 1200);
   });
   if (QA_LIVE) {
-    // Let the SDK start, read frames and reach its server check, then record the result.
+    // Live-path check: camera settings and measured rates after 5 s, then the
+    // low-frame-rate path, then the final screen.
+    const js = (code) => win.webContents.executeJavaScript(code);
+    const out = {};
+    setTimeout(async () => { out.rates = await js('JSON.stringify(window.__qa.rates())'); }, 5000);
     setTimeout(async () => {
-      const img = await win.webContents.capturePage();
-      fs.writeFileSync(path.join(QA_DIR, 'live-result.png'), img.toPNG());
-      const ui = await win.webContents.executeJavaScript(
-        `JSON.stringify({ error: document.getElementById('errorBanner').textContent, quality: document.getElementById('quality').textContent, title: document.title, welcomeVisible: !document.getElementById('welcome').classList.contains('hidden') })`);
-      fs.writeFileSync(path.join(QA_DIR, 'live-result.json'), ui);
-      fs.writeFileSync(path.join(QA_DIR, 'console.log'), log.join('\n') + '\n');
-      app.quit();
-    }, 40000);
+      await js('window.__qa.failLowFps()');
+      setTimeout(async () => {
+        out.lowFps = await js(`JSON.stringify({ banner: document.getElementById('errorBanner').textContent, retry: !!document.querySelector('#errorBanner button'), cameraOff: !document.getElementById('preview').srcObject, welcome: !document.getElementById('welcome').classList.contains('hidden') })`);
+        const img = await win.webContents.capturePage();
+        fs.writeFileSync(path.join(QA_DIR, 'live-lowfps.png'), img.toPNG());
+        // Press "Try again", as a person would: it should reopen at the lighter setting.
+        await win.webContents.executeJavaScript("document.querySelector('#errorBanner button').click()", true);
+        setTimeout(async () => {
+          out.afterRetry = await js('JSON.stringify(window.__qa.rates())');
+          fs.writeFileSync(path.join(QA_DIR, 'live-result.json'), JSON.stringify(out, null, 2));
+          fs.writeFileSync(path.join(QA_DIR, 'console.log'), log.join('\n') + '\n');
+          app.quit();
+        }, 4000);
+      }, 1500);
+    }, 6000);
     return;
   }
   setTimeout(() => {

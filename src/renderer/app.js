@@ -9,6 +9,7 @@ import { WarmupSession, DEFAULT_DURATIONS } from '../core/session';
 import { guideShape } from '../core/pacer';
 import { SignalSimulator } from '../core/simulator';
 import { readyCard } from '../core/readyCard';
+import { RateMeter, CAMERA_TIERS, cameraConstraints, lowFrameRateMessage } from '../core/rate';
 import { CueSounds } from './audio';
 import { drawStage } from './stage';
 
@@ -78,6 +79,11 @@ const state = {
   sounds: new CueSounds(),
   stopping: false,
   recorder: null,
+  stream: null,          // our own camera stream, handed to the SDK
+  cameraTier: 0,         // index into CAMERA_TIERS
+  cameraRate: new RateMeter(3),  // frames the camera delivered
+  sdkRate: new RateMeter(3),     // frames the SDK accepted
+  lastDraw: 0,
 };
 
 const clock = () => ((performance.now() - state.t0) / 1000) * state.speed;
@@ -125,6 +131,11 @@ async function init() {
   window.addEventListener('resize', () => resizeCanvas());
 
   if (QA_LIVE) {
+    // QA only: read the measured rates and drive the low-frame-rate path.
+    window.__qa = {
+      rates: () => ({ camera: state.cameraRate.rate(performance.now() / 1000), sdk: state.sdkRate.rate(performance.now() / 1000), tier: state.cameraTier, track: state.stream ? state.stream.getVideoTracks()[0].getSettings() : null }),
+      failLowFps: () => fail(SmartSpectraErrorCode.kSustainedLowFrameRate, '', true),
+    };
     $('consentCheck').checked = true;
     $('keyInput').value = 'qa-invalid-key';
     $('consentCheck').dispatchEvent(new Event('change'));
@@ -145,8 +156,9 @@ function showScreen(id) {
   if (id === 'welcome') { document.title = 'Green Room'; $('modeBadge').classList.add('hidden'); }
 }
 
-async function begin(mode) {
+async function begin(mode, { tier = 0 } = {}) {
   hideError();
+  state.cameraTier = tier;
   state.mode = mode;
   state.speed = mode === 'sim' && QA ? 8 : 1;
   if (mode === 'live' && !state.config.apiKey) {
@@ -174,6 +186,7 @@ async function begin(mode) {
     setQuality('Turning on your camera…', '');
     state.setIndex = 0;
     try {
+      await openCamera();
       await startSdk();
     } catch (err) {
       return fail(err && typeof err.code === 'number' ? err.code : null, err && err.message);
@@ -208,6 +221,7 @@ async function startSdk() {
       enableTelemetry: state.config.telemetry,
     });
     wireSdk(sdk);
+    if (state.stream) sdk.useMediaStream(state.stream);
     state.sdk = sdk;
     try {
       await sdk.start();
@@ -225,11 +239,44 @@ async function startSdk() {
   throw e;
 }
 
+// Green Room opens the camera itself, so it can ask for 30 fps at a known
+// size, count the frames the camera really delivers, and use a lighter
+// setting if a laptop can't keep up.
+async function openCamera() {
+  if (state.stream) return;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia(cameraConstraints(state.cameraTier));
+  } catch (err) {
+    const e = new Error(err && err.message);
+    e.code = SmartSpectraErrorCode.kInputUnavailable;
+    throw e;
+  }
+  state.stream = stream;
+  state.cameraRate.reset();
+  state.sdkRate.reset();
+  const v = $('preview');
+  v.srcObject = stream;
+  const count = () => {
+    if (v.srcObject !== stream) return;
+    state.cameraRate.add(performance.now() / 1000);
+    v.requestVideoFrameCallback(count);
+  };
+  if (typeof v.requestVideoFrameCallback === 'function') v.requestVideoFrameCallback(count);
+}
+
 function wireSdk(sdk) {
   sdk.on('streamAvailable', (stream) => { $('preview').srcObject = stream; });
+  sdk.on('frameSentThrough', (sent) => { if (sent && sdk === state.sdk) state.sdkRate.add(performance.now() / 1000); });
   sdk.on('validationStatus', (code) => {
     if (sdk !== state.sdk) return;
-    const [text, cls] = VALIDATION_TEXT[code] || ['Adjusting…', 'warn'];
+    let [text, cls] = VALIDATION_TEXT[code] || ['Adjusting…', 'warn'];
+    if (code === ValidationCode.kFrameRateTooLow) {
+      const fps = state.cameraRate.rate(performance.now() / 1000);
+      text = fps != null && fps < 20
+        ? `Your camera is sending about ${Math.round(fps)} frames a second. Webcams slow down in dim light, so face a window or a lamp.`
+        : 'Frames are arriving too slowly. Green Room is keeping its own work light.';
+    }
     setQuality(text, cls);
   });
   sdk.on('metrics', (buf) => {
@@ -301,6 +348,11 @@ function loop() {
   }
   if (steps >= 30 * 20) state.lastTick = target; // the machine slept; don't replay minutes
 
+  // Drawing runs on the same thread that hands camera frames to the SDK,
+  // so the stage is redrawn at most 24 times a second.
+  const nowMs = performance.now();
+  if (nowMs - state.lastDraw < 41) { state.raf = requestAnimationFrame(loop); return; }
+  state.lastDraw = nowMs;
   updateCue(s);
   updateTiles(s);
   updateTimer(s);
@@ -412,6 +464,7 @@ async function releaseCamera() {
   }
   const v = $('preview');
   if (v.srcObject) { for (const tr of v.srcObject.getTracks()) tr.stop(); v.srcObject = null; }
+  if (state.stream) { for (const tr of state.stream.getTracks()) tr.stop(); state.stream = null; }
   $('cameraPill').classList.add('hidden');
   $('stopBtn').classList.add('hidden');
 }
@@ -446,9 +499,9 @@ async function startRecording() {
   state.recorder = null;
   if (!$('recordDemo').checked) return;
   try {
-    const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
-    const type = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((t) => MediaRecorder.isTypeSupported(t));
-    const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 6_000_000 });
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 24, max: 24 } }, audio: false });
+    const type = ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm'].find((t) => MediaRecorder.isTypeSupported(t));
+    const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 3_000_000 });
     const chunks = [];
     rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
     rec.start(1000);
@@ -483,15 +536,24 @@ async function stopAll(message) {
 }
 
 async function fail(code, message, retryable) {
+  const now = performance.now() / 1000;
+  state.lastCameraFps = state.cameraRate.rate(now);
+  state.lastSdkFps = state.sdkRate.rate(now);
   state.session = null;
   await releaseCamera();
   await finishRecording(false);
   showScreen('welcome');
+  if (code === SmartSpectraErrorCode.kSustainedLowFrameRate) {
+    const now = performance.now() / 1000;
+    const nextTier = Math.min(state.cameraTier + 1, CAMERA_TIERS.length - 1);
+    showError(lowFrameRateMessage({ cameraFps: state.lastCameraFps ?? state.cameraRate.rate(now), sdkFps: state.lastSdkFps ?? state.sdkRate.rate(now), tier: state.cameraTier }), true, nextTier);
+    return;
+  }
   const text = (code !== null && ERROR_TEXT[code]) || `Something went wrong with the camera reading${message ? `: ${message}` : ''}. Try again.`;
-  showError(text, retryable || code === SmartSpectraErrorCode.kNetworkError);
+  showError(text, retryable || code === SmartSpectraErrorCode.kNetworkError, state.cameraTier);
 }
 
-function showError(text, canRetry) {
+function showError(text, canRetry, retryTier = 0) {
   const b = $('errorBanner');
   b.textContent = text;
   if (canRetry) {
@@ -499,7 +561,7 @@ function showError(text, canRetry) {
     retry.className = 'btn';
     retry.type = 'button';
     retry.textContent = 'Try again';
-    retry.addEventListener('click', () => { hideError(); if ($('consentCheck').checked) begin('live'); });
+    retry.addEventListener('click', () => { hideError(); if ($('consentCheck').checked) begin('live', { tier: retryTier }); });
     b.append(retry);
   }
   b.classList.remove('hidden');
@@ -589,7 +651,7 @@ function saveCardImage() {
 function resizeCanvas() {
   const c = $('stageCanvas');
   const r = c.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = 1; // full-resolution redraws compete with the camera pipeline
   c.width = Math.max(1, Math.round(r.width * dpr));
   c.height = Math.max(1, Math.round(r.height * dpr));
 }
