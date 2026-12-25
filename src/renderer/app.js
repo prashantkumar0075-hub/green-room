@@ -210,6 +210,7 @@ async function begin(mode, { tier = 0 } = {}) {
   state.lastCue = null;
   state.stopping = false;
 
+  $('traceLegend').textContent = mode === 'live' ? 'Your breathing (live)' : 'Simulated breathing';
   const badge = $('modeBadge');
   badge.textContent = mode === 'live' ? 'Live · SmartSpectra' : 'Simulated rehearsal · not your readings';
   badge.className = `badge ${mode === 'live' ? 'live' : 'sim'}`;
