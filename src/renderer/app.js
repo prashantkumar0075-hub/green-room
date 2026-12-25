@@ -91,13 +91,13 @@ const clock = () => ((performance.now() - state.t0) / 1000) * state.speed;
 // ---------- Setup ----------
 
 // Choices from the last warm-up on this computer (no readings, no key):
-// consent once given, sound cues, recording, name, talk and opening line.
+// sound cues, recording, name, talk and opening line; never persist consent.
 const PREFS_KEY = 'greenroom.prefs.v1';
 function restorePrefs() {
   let p = null;
   try { p = JSON.parse(localStorage.getItem(PREFS_KEY) || 'null'); } catch { p = null; }
   if (!p || QA) return;
-  if (p.consented) $('consentCheck').checked = true;
+  // Legacy saved consent cannot authorize the revised disclosure.
   if (typeof p.audio === 'boolean') $('audioCues').checked = p.audio;
   if (typeof p.record === 'boolean') $('recordDemo').checked = p.record;
   if (p.name) $('nameInput').value = p.name;
@@ -107,7 +107,7 @@ function restorePrefs() {
 function savePrefs() {
   try {
     localStorage.setItem(PREFS_KEY, JSON.stringify({
-      consented: $('consentCheck').checked, audio: $('audioCues').checked, record: $('recordDemo').checked,
+      audio: $('audioCues').checked, record: $('recordDemo').checked,
       name: $('nameInput').value.trim(), talk: $('talkInput').value.trim(), line: $('lineInput').value.trim(),
     }));
   } catch { /* storage unavailable; nothing to keep */ }
@@ -180,10 +180,19 @@ async function init() {
 
 function showScreen(id) {
   for (const s of ['welcome', 'warmup', 'cardScreen']) $(s).classList.toggle('hidden', s !== id);
-  if (id === 'welcome') { document.title = 'Green Room'; $('modeBadge').classList.add('hidden'); }
+  if (id === 'welcome') {
+    document.title = 'Green Room'; $('modeBadge').classList.add('hidden');
+    $('consentCheck').checked = false;
+    $('consentCheck').dispatchEvent(new Event('change'));
+  }
 }
 
 async function begin(mode, { tier = 0 } = {}) {
+  if (mode === 'live' && !$('consentCheck').checked) {
+    announce('Please read and confirm the live data processing consent first.');
+    $('consentCheck').focus();
+    return;
+  }
   hideError();
   state.cameraTier = tier;
   state.mode = mode;
@@ -606,14 +615,15 @@ async function finish() {
   showScreen('cardScreen');
   announce('Warm-up done. Your camera is off. Here is your ready card.');
   $('again').focus();
-  $('cardNote').textContent = 'Your camera is off. Nothing from this warm-up has been saved unless you saved the card.';
+  const vendorNote = state.mode === 'live' ? ' SDK Insights requests and responses may be retained by Presage.' : '';
+  $('cardNote').textContent = 'Your camera is off. Green Room does not save the ready card unless you choose to save it.' + vendorNote;
   if (state.recorder) {
     $('cardNote').textContent = 'Your camera is off. Saving your demo video…';
     setTimeout(async () => {
       const file = await finishRecording(true);
       $('cardNote').textContent = file
-        ? `Your camera is off. Your demo video is saved: ${file}`
-        : 'Your camera is off. The demo video couldn’t be saved.';
+        ? `Your camera is off. Your demo video is saved: ${file}` + vendorNote
+        : 'Your camera is off. The demo video couldn’t be saved.' + vendorNote;
       document.title = 'Green Room · Ready card';
     }, 5000);
   } else {
@@ -689,7 +699,7 @@ function showError(text, canRetry, retryTier = 0) {
     retry.className = 'btn';
     retry.type = 'button';
     retry.textContent = 'Try again';
-    retry.addEventListener('click', () => { hideError(); if ($('consentCheck').checked) begin('live', { tier: retryTier }); });
+    retry.addEventListener('click', () => begin('live', { tier: retryTier }));
     b.append(retry);
   }
   b.classList.remove('hidden');

@@ -63,11 +63,12 @@
             <h3>Before your camera turns on</h3>
             <ul>
               <li>Your camera stays off until you press <em>Start live warm-up</em>, and turns off when the warm-up ends, when you press <em>Stop</em> or when you close the window.</li>
-              <li>Frames go to the SmartSpectra SDK running in this app. Green Room doesn't save your readings anywhere, and records video only if you tick <em>Record this warm-up</em>, as a file on your own computer. Everything else is cleared when the window closes.</li>
-              <li>The SDK contacts Presage to check the API key and usage and to load its models. Green Room turns the SDK's optional diagnostics telemetry off.</li>
+              <li>Camera frames are processed on your device. Green Room keeps readings in memory and only saves a local recording if you select <em>Record this warm-up</em>.</li>
+              <li>SmartSpectra automatically sends derived measurements (such as pulse, breathing and HRV) and session/request metadata to Presage for Insights, which may be processed by Anthropic. Raw camera frames are not uploaded. Presage stores Insights requests and responses under its privacy policy: <span class="mono">presagetech.com/legal/privacy-policy</span>.</li>
+              <li>Optional SDK diagnostics telemetry is off by default; this does not disable Insights processing. Choose the simulated rehearsal if you do not consent to live processing.</li>
               <li>Readings are for general wellness only. Green Room isn't a medical device and doesn't diagnose or measure stress.</li>
             </ul>
-            <label class="check strong"><input type="checkbox" id="consentCheck"> I agree to turn on my camera for this warm-up.</label>
+            <label class="check strong"><input type="checkbox" id="consentCheck"> I agree to turn on my camera and to the live SDK data processing described above for this warm-up.</label>
           </div>
 
           <div class="actions">
@@ -140,7 +141,7 @@
         <button id="saveCard" class="btn" type="button">Save card as image</button>
         <button id="again" class="btn primary" type="button">Warm up again</button>
       </div>
-      <p id="cardNote" class="note center">Your camera is off. Nothing from this warm-up has been saved unless you saved the card.</p>
+      <p id="cardNote" class="note center">Your camera is off. Green Room does not save the ready card unless you choose to save it.</p>
     </section>
 
     <div id="errorBanner" class="error hidden" role="alert"></div>
